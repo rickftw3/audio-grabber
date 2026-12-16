@@ -17,6 +17,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
@@ -32,7 +33,6 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var urlField: EditText
     private lateinit var playlistBox: CheckBox
-    private lateinit var m4aBox: CheckBox
     private lateinit var downloadBtn: Button
     private lateinit var cancelBtn: Button
     private lateinit var updateBtn: Button
@@ -57,7 +57,6 @@ class MainActivity : AppCompatActivity() {
 
         urlField = findViewById(R.id.url)
         playlistBox = findViewById(R.id.playlist)
-        m4aBox = findViewById(R.id.m4a)
         downloadBtn = findViewById(R.id.download)
         cancelBtn = findViewById(R.id.cancel)
         updateBtn = findViewById(R.id.update)
@@ -71,10 +70,6 @@ class MainActivity : AppCompatActivity() {
         downloadBtn.setOnClickListener { startDownload() }
         cancelBtn.setOnClickListener { cancelDownload() }
         updateBtn.setOnClickListener { updateEngine(manual = true) }
-
-        val prefs = getSharedPreferences("app", Context.MODE_PRIVATE)
-        m4aBox.isChecked = prefs.getBoolean("m4a", false)
-        m4aBox.setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("m4a", on).apply() }
 
         handleShare(intent)
         initEngine()
@@ -106,6 +101,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 YoutubeDL.getInstance().init(applicationContext)
+                FFmpeg.getInstance().init(applicationContext)
                 withContext(Dispatchers.Main) {
                     ready = true
                     if (!running) status.text = "Ready. Paste or share a link."
@@ -165,10 +161,11 @@ class MainActivity : AppCompatActivity() {
         if (!link.startsWith("http")) { toast("Paste a link first"); return }
 
         val wholePlaylist = playlistBox.isChecked
-        val preferM4a = m4aBox.isChecked
-        val outDir = File(cacheDir, "dl")
-        outDir.deleteRecursively()
-        outDir.mkdirs()
+        // yt-dlp works in tmpDir and only moves a file to outDir once it is completely finished.
+        val outDir = File(cacheDir, "done")
+        val tmpDir = File(cacheDir, "tmp")
+        outDir.deleteRecursively(); outDir.mkdirs()
+        tmpDir.deleteRecursively(); tmpDir.mkdirs()
 
         running = true
         cancelled = false
@@ -192,10 +189,16 @@ class MainActivity : AppCompatActivity() {
             var error: String? = null
             try {
                 val req = YoutubeDLRequest(link)
-                // Best audio-only stream, kept exactly as served (no conversion).
-                req.addOption("-f", if (preferM4a) "bestaudio[ext=m4a]/bestaudio" else "bestaudio")
+                // Best audio stream, converted once to MP3 at 320 kbps.
+                req.addOption("-f", "bestaudio")
+                req.addOption("-x")
+                req.addOption("--audio-format", "mp3")
+                req.addOption("--audio-quality", "320K")
+                req.addOption("--embed-metadata")
                 req.addOption(if (wholePlaylist) "--yes-playlist" else "--no-playlist")
-                req.addOption("-o", outDir.absolutePath + "/%(playlist_title|)s/%(title).150B.%(ext)s")
+                req.addOption("-P", "home:" + outDir.absolutePath)
+                req.addOption("-P", "temp:" + tmpDir.absolutePath)
+                req.addOption("-o", "%(playlist_title|)s/%(title).150B.%(ext)s")
                 req.addOption("--ignore-errors")
                 req.addOption("--no-mtime")
                 YoutubeDL.getInstance().execute(req, processId) { pct, _, line ->
